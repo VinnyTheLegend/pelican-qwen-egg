@@ -1,0 +1,179 @@
+_comment: 'Import this file in Pelican: Admin > Eggs > Import'
+meta:
+  version: PLCN_v3
+  update_url: null
+exported_at: '2027-01-01T00:00:00+00:00'
+name: 'Qwen API (llama.cpp)'
+author: admin@example.com
+uuid: 7c0d4f0e-5b0a-4d53-9a53-2f6b1f6f3c11
+description: 'Runs a Qwen model on the CPU with llama.cpp and serves an OpenAI-compatible API.'
+tags:
+  - ai
+features: {  }
+docker_images:
+  Debian: 'ghcr.io/pelican-eggs/yolks:debian'
+file_denylist: {  }
+startup_commands:
+  Default: './llama/llama-server --model "models/{{MODEL_FILE}}" --alias qwen --host 0.0.0.0 --port {{SERVER_PORT}} --ctx-size {{CTX_SIZE}} --threads {{THREADS}} --parallel 1 --cache-ram {{CACHE_RAM_MB}} --reasoning off --no-ui'
+config:
+  files: {  }
+  startup:
+    done: 'listening on http://'
+  logs: {  }
+  stop: ^C
+scripts:
+  installation:
+    script: |-
+      #!/bin/bash
+      # Downloads llama.cpp and a GGUF model into /mnt/server
+      set -euo pipefail
+
+      fail() { echo "ERROR: $*" >&2; exit 1; }
+
+      for tool in curl tar sha256sum; do
+          command -v "$tool" >/dev/null || fail "$tool is missing from the installer image"
+      done
+
+      case "$(uname -m)" in
+          x86_64)  ARCH=x64 ;;
+          aarch64) ARCH=arm64 ;;
+          *) fail "unsupported CPU architecture: $(uname -m)" ;;
+      esac
+
+      mkdir -p /mnt/server/models
+      cd /mnt/server
+
+      echo "Downloading llama.cpp ${LLAMA_VERSION} (${ARCH})..."
+      rm -rf llama.new && mkdir llama.new
+      curl -fsSL --retry 5 -o llama.tar.gz \
+          "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_VERSION}/llama-${LLAMA_VERSION}-bin-ubuntu-${ARCH}.tar.gz" \
+          || fail "could not download llama.cpp ${LLAMA_VERSION}"
+      tar -xzf llama.tar.gz -C llama.new --strip-components=1
+      rm -f llama.tar.gz
+      [ -f llama.new/llama-server ] || fail "llama-server was not found in the llama.cpp download"
+      chmod +x llama.new/llama-server
+      rm -rf llama && mv llama.new llama
+
+      MODEL="models/${MODEL_FILE}"
+
+      verify() {
+          [ -z "${MODEL_SHA256:-}" ] && return 0
+          echo "Checking the model file..."
+          echo "${MODEL_SHA256}  $1" | sha256sum -c --status
+      }
+
+      if [ -f "$MODEL" ]; then
+          verify "$MODEL" || fail "$MODEL does not match MODEL_SHA256. Delete the file, or correct or clear MODEL_SHA256, then reinstall."
+          echo "Model already present, skipping the download."
+      else
+          echo "Downloading ${MODEL_REPO}/${MODEL_FILE}. This is several GB and can take a while..."
+          curl -fL --retry 5 -C - --no-progress-meter -o "${MODEL}.part" \
+              "https://huggingface.co/${MODEL_REPO}/resolve/main/${MODEL_FILE}" \
+              || fail "model download failed. Check MODEL_REPO, MODEL_FILE and free disk space. Reinstalling resumes the download."
+          if ! verify "${MODEL}.part"; then
+              rm -f "${MODEL}.part"
+              fail "the downloaded model does not match MODEL_SHA256. If you changed the model, update or clear MODEL_SHA256."
+          fi
+          mv "${MODEL}.part" "$MODEL"
+      fi
+
+      echo "Install complete."
+    container: 'ghcr.io/pelican-eggs/installers:debian'
+    entrypoint: bash
+variables:
+  -
+    sort: 1
+    name: 'API Key'
+    description: 'Clients must send this key as a Bearer token. Use 16 or more letters, numbers, dashes or underscores.'
+    env_variable: LLAMA_API_KEY
+    default_value: ''
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+      - 'regex:/^[A-Za-z0-9_-]{16,128}$/'
+  -
+    sort: 2
+    name: 'Model Repository'
+    description: 'Hugging Face repository that holds the GGUF file. Reinstall after changing it.'
+    env_variable: MODEL_REPO
+    default_value: unsloth/Qwen3.5-4B-GGUF
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+      - 'regex:/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/'
+  -
+    sort: 3
+    name: 'Model File'
+    description: 'GGUF file name in the repository. Reinstall after changing it.'
+    env_variable: MODEL_FILE
+    default_value: Qwen3.5-4B-Q4_K_M.gguf
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+      - 'regex:/^[A-Za-z0-9._-]+\.gguf$/'
+  -
+    sort: 4
+    name: 'Model SHA-256'
+    description: 'Checksum of the model file. Update or clear it when you change the model. Blank skips the check.'
+    env_variable: MODEL_SHA256
+    default_value: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
+    user_viewable: true
+    user_editable: true
+    rules:
+      - nullable
+      - string
+      - 'regex:/^[a-f0-9]{64}$/'
+  -
+    sort: 5
+    name: 'Context Size'
+    description: 'Most tokens the model can see at once, prompt and reply together. Higher values use more memory.'
+    env_variable: CTX_SIZE
+    default_value: '8192'
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - integer
+      - 'between:1024,262144'
+  -
+    sort: 6
+    name: 'CPU Threads'
+    description: 'Match this to the CPU limit of the server: 600% is 6 threads.'
+    env_variable: THREADS
+    default_value: '6'
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - integer
+      - 'between:1,256'
+  -
+    sort: 7
+    name: 'Prompt Cache (MiB)'
+    description: 'Memory limit for cached prompts, which speed up follow-up messages. 0 turns the cache off.'
+    env_variable: CACHE_RAM_MB
+    default_value: '512'
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - integer
+      - 'between:0,65536'
+  -
+    sort: 8
+    name: 'llama.cpp Version'
+    description: 'llama.cpp release tag, such as b13887. Reinstall after changing it.'
+    env_variable: LLAMA_VERSION
+    default_value: b13887
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - string
+      - 'regex:/^b[0-9]+$/'
